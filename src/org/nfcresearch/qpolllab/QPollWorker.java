@@ -35,7 +35,7 @@ public final class QPollWorker {
     private static Process logcat;
     private static volatile Tag detectedTag;
     private static volatile String qtagRejection;
-    private static volatile boolean qDiscoverySent,qDiscoveryAccepted;
+    private static volatile boolean qDiscoveryAccepted,appendAccepted;
     private static String mode;
     private static boolean halDiscovery;
     private static boolean legacyRoot,directDiscovery;
@@ -147,32 +147,59 @@ public final class QPollWorker {
                     "NxpNciX:V", "NxpNciR:V", "NfcService:D", "NativeNfcManager:D", "NfcNci:D", "libnfc_nci:D", "*:S").redirectErrorStream(true).start();
             Thread monitor = new Thread(() -> {
                 try (BufferedReader in = new BufferedReader(new InputStreamReader(logcat.getInputStream()))) {
-                    String line;
+                    String line, pendingDiscover=null;
+                    int debugCount=0;
                     while ((line = in.readLine()) != null) {
                         boolean tx = line.contains("NxpNciX");
                         boolean rx = line.contains("NxpNciR");
-                        emit(tx ? "NCI_RAW_TX" : rx ? "NCI_RAW_RX" : "NFC_STACK", line);
                         if (!tx && !rx) continue;
                         int marker = line.indexOf("> ");
                         if (marker < 0) continue;
                         String packet = line.substring(marker + 2).replaceAll("\\s+", "").toUpperCase(java.util.Locale.ROOT);
-                        if (rx && packet.matches("[0-9A-F]+") && packet.length() >= 6) {
+                        if (!NciDiscovery.validPacket(packet)) continue;
+                        if(directSession!=null)directSession.observe(tx,packet);
+                        if(rx && packet.startsWith("6F36") && !cleaned.get()){
+                            // NXP HAL classifies this as LxDebug. Payload is undocumented here.
+                            if(++debugCount<=6)emit("LX_DEBUG",line);
+                        }
+                        if(tx && packet.startsWith("21")){
+                            pendingDiscover=packet.startsWith("2103")?packet:null;
+                            if(packet.startsWith("2103")||packet.startsWith("2106"))emit("NCI_RAW_TX",line);
+                        } else if(tx && packet.charAt(0)=='2'){
+                            pendingDiscover=null;
+                        }
+                        if(rx){
                             String header=packet.substring(0,4);
                             String event=header.equals("6103")?"RF_DISCOVER_NTF":header.equals("6105")?"RF_INTF_ACTIVATED_NTF":header.equals("6106")?"RF_DEACTIVATE_NTF":header.equals("6007")?"CORE_GENERIC_ERROR_NTF":header.equals("6008")?"CORE_INTERFACE_ERROR_NTF":null;
-                            if(event!=null)emit(event,packet);
+                            if(event!=null)emit(event,line);
+                            if(header.equals("4103")||header.equals("4106"))emit("NCI_RAW_RX",line);
+                            if(header.equals("4103")){
+                                String discover=pendingDiscover;
+                                pendingDiscover=null;
+                                if(!directDiscovery&&!cleaned.get()&&NciDiscovery.hasQPoll(discover)){
+                                    if(packet.equals("41030100")){
+                                        boolean plusA=NciDiscovery.hasNfcA(discover);
+                                        if(!qDiscoveryAccepted || (plusA&&!appendAccepted)){
+                                            emit("CAPABILITY",plusA?"控制器已确认 NFC-A + Q-Poll 混合寻卡；TX="+discover:"控制器已确认 Q-Poll，但未观察到同时保留 NFC-A；TX="+discover);
+                                        }
+                                        qDiscoveryAccepted=true;
+                                        if(plusA)appendAccepted=true;
+                                    } else emit("CAPABILITY","Q-Poll 寻卡未获成功响应："+packet);
+                                }
+                            }
+                            if(qtagTouched&&!cleaned.get()){
+                                int status=NciDiscovery.qtagResponseStatus(packet);
+                                if(status>=0){
+                                    emit("QTAG_HOST_RSP","QTag 厂商接口响应："+packet);
+                                    if(status!=0){
+                                        qtagRejection="系统拒绝 QTag，响应状态="+String.format("%02X",status)+"；本轮失败，不能据此判定硬件不支持。";
+                                        stopping.set(true);emit("QTAG_REJECTED",qtagRejection);
+                                    }
+                                }
+                            }
                         }
-                        if(directSession!=null)directSession.observe(line.contains("NxpNciX"),packet);
-                        if(!cleaned.get()&&line.contains("NxpNciX")&&NciDiscovery.hasQPoll(packet)){qDiscoverySent=true;emit("CAPABILITY","已发出 0x71 Q-Poll 寻卡，等待控制器确认。");}
-                        if(!directDiscovery&&!cleaned.get()&&qDiscoverySent&&line.contains("NxpNciR")&&packet.startsWith("410301")&&packet.length()>=8){
-                            if(packet.substring(6,8).equals("00")){qDiscoveryAccepted=true;emit("CAPABILITY","已确认控制器接受 Q-Poll 寻卡（0x71）；目标屏通信与刷新需单独验证。");}
-                            else emit("CAPABILITY","Q-Poll 寻卡被拒绝，响应状态="+packet.substring(6,8));
-                        }
-                        if(qtagTouched&&line.contains("NxpNciR")&&packet.startsWith("4F7001")&&packet.length()>=8&&!cleaned.get()){
-                            String status=packet.substring(6,8);
-                            if(!status.equals("00")){qtagRejection="系统拒绝 QTag，响应状态="+status+"；本次 QTag 路径失败，不能据此判定硬件不支持 Q-Poll。";stopping.set(true);emit("QTAG_REJECTED",qtagRejection);}
-                        }
-                        if (line.contains("NxpNciX") && packet.startsWith("2103")) emit("RF_TX", packet);
-                        if (line.contains("NxpNciR") && (packet.startsWith("4103") || packet.startsWith("6103") || packet.startsWith("6105"))) emit("RF_RX", packet);
+                        if (tx && packet.startsWith("2103")) emit("RF_TX", packet);
+                        if (rx && (packet.startsWith("4103") || packet.startsWith("6103") || packet.startsWith("6105"))) emit("RF_RX", packet);
                     }
                     if(directSession!=null)directSession.logsUnavailable("HAL 日志流已结束");
                 } catch (Exception e) {if(directSession!=null)directSession.logsUnavailable(e.toString());}
@@ -190,16 +217,16 @@ public final class QPollWorker {
             hookRestored=hookOffAck!=null&&hookOffAck.exists();
             if(!hookRestored)emit("RESTORE_FAILED","未收到 Root 兼容层关闭确认，请重启 NFC");
         }
-        if (readerTouched) {
-            try {if(directSession!=null)directSession.close();else {reader(0);emit("READER_OFF", "ReaderMode 已释放");}readerReleased = true;}
-            catch (Exception e) { emit("CLEANUP_ERROR", "释放 ReaderMode 失败：" + e); }
-        }
         if (qtagTouched) {
             try {
                 int status = qtag(0);
                 qtagDisabled = status == 0;
                 emit(status == 0 ? "QTAG_OFF" : "CLEANUP_ERROR", "关闭 QTag，API 状态=" + status);
             } catch (Exception e) { emit("CLEANUP_ERROR", "关闭 QTag 失败：" + e); }
+        }
+        if (readerTouched) {
+            try {if(directSession!=null)directSession.close();else {reader(0);emit("READER_OFF", "ReaderMode 已释放");}readerReleased = true;}
+            catch (Exception e) { emit("CLEANUP_ERROR", "释放 ReaderMode 失败：" + e); }
         }
         SystemClock.sleep(150);
         if (logcat != null) logcat.destroy();
@@ -249,8 +276,9 @@ public final class QPollWorker {
                 startLogcat();
                 if (BackendPolicy.needsQPoll(mode)&&!halDiscovery&&!directDiscovery) {
                     qtagTouched = true;
-                    int status = qtag(1);
-                    emit("QTAG_ON", "启用 QTag，API 状态=" + status + "（只是主机状态）");
+                    // NXP QTagHandler.h: append action 0x02 preserves ordinary poll technologies.
+                    int status = qtag(2);
+                    emit("QTAG_APPEND_ON", "启用追加模式 0x02（NFC-A + Q-Poll），API 状态=" + status + "（只是主机状态）");
                     if (status != 0) throw new IllegalStateException("QTag 启用失败");
                 }
                 if(halDiscovery)emit("HOOK","使用 HAL Q-Poll 兼容层，跳过系统 QTag 命令");
@@ -271,6 +299,7 @@ public final class QPollWorker {
                 while (!stopping.get() && !stopFile.exists() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(100);
                 if(qtagRejection!=null)throw new IllegalStateException(qtagRejection);
                 if((mode.equals("qtag")||panelOperation)&&!qDiscoveryAccepted)emit("CAPABILITY","尚未确认 Q-Poll：未获得 0x71 指令及成功响应的完整证据；请查看日志。");
+                if(qtagTouched)emit("APPEND_RESULT",appendAccepted?"已验证同时包含 NFC-A 与 Q-Poll 的寻卡命令和成功应答。":"未验证混合寻卡；当前 ROM 可能不支持追加模式。");
                 if (tagSeen.get()&&panelOperation) {
                     final int scanSeconds=seconds;
                     final File panelJob=new File(args[4]);

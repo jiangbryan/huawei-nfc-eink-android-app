@@ -211,7 +211,7 @@ public final class MainActivity extends Activity {
         diagnostics.addView(action("只读检查屏幕",v->start("identity")));
         diagnostics.addView(text("只读检查核对屏幕规格与原厂配置，不传图、不刷新。芯片配置、寻卡成功均不能单独证明完整刷新兼容。",12,0xff68766e));
         duration=spinner(new String[]{"寻卡 5 秒","寻卡 10 秒","寻卡 30 秒","寻卡 60 秒"});duration.setSelection(1);diagnostics.addView(duration);
-        diagnostics.addView(action("测试 Q-Poll 能力",v->start("qtag")));diagnostics.addView(action("普通 NFC-A 对照",v->start("standard")));
+        diagnostics.addView(action("测试 Q-Poll（追加模式）",v->start("qtag")));diagnostics.addView(action("普通 NFC-A 对照",v->start("standard")));
         section(diagnostics,"NFC 仅供能 · 寻找耦合位置");powerSupply=button("开启 NFC 供能");powerSupply.setOnClickListener(v->{if(busy&&activeMode.equals("power"))requestStop("用户关闭供能");else start("power");});diagnostics.addView(powerSupply);
         powerInfo=text("未开启供能",14,0xff52635d);diagnostics.addView(powerInfo);
         diagnostics.addView(text("不传图、不刷新。开启后移动线圈，配合万用表比较位置；寻卡期间供能可能间歇。每轮最长 5 分钟，离开应用自动停止。",12,0xff68766e));
@@ -299,7 +299,7 @@ public final class MainActivity extends Activity {
         halManager.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){public void onItemSelected(AdapterView<?> p,View v,int pos,long id){if(busy)return;getSharedPreferences("refresh-settings",MODE_PRIVATE).edit().putInt("halManager",pos).apply();if(selectedLaunch()==3)resetConnection();}public void onNothingSelected(AdapterView<?> p){}});
         compatibility.addView(text("Q-Poll 寻卡方式 · 控制器寻卡路径",14,0xff52635d));
         discoveryBackend=new BackendChoiceSpinner(this,"选择 Q-Poll 寻卡方式");idleControls.add(discoveryBackend);
-        discoveryAdapter=new BackendChoiceAdapter(this,new String[]{"请选择寻卡方式","系统 QTag（默认）","NXP HAL 兼容（SN220 / SN100U，实验）","直接 Q-Poll（实验）"},new BackendChoiceAdapter.Details(){public String description(int position){return BackendOptions.discoveryDescription(position);}public String blockedReason(int position){return discoveryBlockedReason(position);}});
+        discoveryAdapter=new BackendChoiceAdapter(this,new String[]{"请选择寻卡方式","系统 QTag 追加模式（Test3 默认）","NXP HAL 兼容（SN220 / SN100U，实验）","直接 Q-Poll（实验）"},new BackendChoiceAdapter.Details(){public String description(int position){return BackendOptions.discoveryDescription(position);}public String blockedReason(int position){return discoveryBlockedReason(position);}});
         discoveryAdapter.bindTo(discoveryBackend);discoveryBackend.setSelection(1);compatibility.addView(discoveryBackend);
         discoveryExplanation=text("",13,0xff52635d);compatibility.addView(discoveryExplanation);
         discoveryRestriction=text("",13,0xffa34b25);discoveryRestriction.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);compatibility.addView(discoveryRestriction);
@@ -376,7 +376,7 @@ public final class MainActivity extends Activity {
     private void showBackendGuide(){
         StringBuilder guide=new StringBuilder("执行方式决定启动通道与调用身份；寻卡方式决定如何进入 Q-Poll。原三种执行方式与寻卡方式可组合；前台 App 路径固定使用 HAL，所有组合均需分别实测。\n\n");
         String[] launches={"Shizuku 用户服务","Shizuku 进程兼容","Root 直连","前台 App 通信＋Root HAL"};for(int i=0;i<launches.length;i++)guide.append(launches[i]).append("\n").append(BackendOptions.launchDescription(i)).append("\n\n");
-        String[] discoveries={"系统 QTag","NXP HAL 兼容（SN220 / SN100U）","直接 Q-Poll"};for(int i=0;i<discoveries.length;i++)guide.append(discoveries[i]).append("\n").append(BackendOptions.discoveryDescription(i+1)).append("\n\n");
+        String[] discoveries={"系统 QTag 追加模式","NXP HAL 兼容（SN220 / SN100U）","直接 Q-Poll"};for(int i=0;i<discoveries.length;i++)guide.append(discoveries[i]).append("\n").append(BackendOptions.discoveryDescription(i+1)).append("\n\n");
         guide.append("组合条件\nShizuku Shell 无法准备 NXP HAL 注入，选项禁用；Shizuku Root 或 Root 直连可尝试准备，但还需 arm64 与匹配的 SN220 / SN100U HAL。Root 直连仍调用系统 NFC 服务，ROM 若拒绝 UID 0 的 ReaderMode，三种寻卡方式都会受到影响。\n\n验证边界\n控制器应答、实际标签回调、ISO-DEP、屏幕规格检查、传图、刷新状态与实物画面需要分别确认。可选、Root 权限或 API 返回成功均不代表完整刷屏已验证。改变选择不会自动检测、注入、寻卡或发送。");
         TextView body=text(guide.toString(),14,0xff263e35);body.setPadding(dp(16),dp(8),dp(16),dp(12));ScrollView scroll=new ScrollView(this);scroll.addView(body);new AlertDialog.Builder(this).setTitle("执行方式与寻卡方式").setView(scroll).setPositiveButton("关闭",null).show();
     }

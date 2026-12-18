@@ -13,14 +13,16 @@ public final class DirectQPollTest {
     }
     private static final class Rig {
         final AtomicBoolean cancelled=new AtomicBoolean();
-        final List<String> events=new ArrayList<>();
+        final List<String> events=java.util.Collections.synchronizedList(new ArrayList<>());
+        final List<String> messages=java.util.Collections.synchronizedList(new ArrayList<>());
         final DirectQPoll session;
         int discoverStatus, deactStatus, hostStatus, rawCalls;
+        String discoverPacket="210303017101";
         boolean noTx, noResponse, noNormal, malformed, responseBeforeTx, wrongOid, interleaved;
-        boolean failReader, failRelease, cancelAfterDeactivate, async;
+        boolean failReader, failRelease, cancelAfterDeactivate, async, discoverInterleaved;
         Rig() {
             session=new DirectQPoll(this::send,this::reader,cancelled::get,
-                    (kind,message)->events.add(kind),80);
+                    (kind,message)->{events.add(kind);messages.add(message);},150);
         }
         void reader(int flags) throws Exception {
             events.add("reader:"+flags);
@@ -43,8 +45,8 @@ public final class DirectQPollTest {
             deliver(()->{
                 String response=String.format(java.util.Locale.ROOT,"41%02X01%02X",wrongOid?7:oid,status);
                 if(responseBeforeTx)session.observe(false,response);
-                if(!noTx)session.observe(true,packet);
-                if(interleaved)session.observe(true,"210303010001");
+                if(!noTx)session.observe(true,oid==3?discoverPacket:packet);
+                if(interleaved || (oid==3&&discoverInterleaved))session.observe(true,"210303010001");
                 if(!noResponse&&!responseBeforeTx)session.observe(false,malformed?"41030200":response);
                 if(cancelAfterDeactivate&&oid==6)cancelled.set(true);
             });
@@ -67,6 +69,38 @@ public final class DirectQPollTest {
         normal.session.close();check(normal.rawCalls==3,"cleanup is idempotent");
         normal.cancelled.set(false);normal.session.start();normal.session.close();
         check(normal.rawCalls==6,"reconnect starts a fresh bounded session");
+
+        // OPPO PHY110 trace replay: requested 71 01, observed 71 01 FF 01.
+        Rig oppo=new Rig();oppo.discoverPacket="210305027101FF01";
+        oppo.session.start();
+        check(oppo.events.contains("CAPABILITY"),"expanded Q-Poll must be acknowledged");
+        check(oppo.messages.stream().anyMatch(m->m.contains("请求=210303017101")&&m.contains("实发=210305027101FF01")),
+                "request and observed bytes should both be in the log");
+        check(!oppo.events.contains("DIRECT_NORMAL_REAPPEARED"),"no restart claim without evidence");
+        oppo.session.observe(true,"210305020001FF01");
+        check(!oppo.events.contains("DIRECT_NORMAL_REAPPEARED"),"ordinary TX alone is insufficient");
+        oppo.session.observe(false,"41030100");
+        check(oppo.events.contains("DIRECT_NORMAL_REAPPEARED"),"ordinary successful discovery must be logged");
+        oppo.session.observe(true,"210305020001FF01");oppo.session.observe(false,"41030100");
+        check(java.util.Collections.frequency(oppo.events,"DIRECT_NORMAL_REAPPEARED")==1,
+                "ordinary restart logged once per session");
+        oppo.session.close();
+        check(oppo.rawCalls==3,"must not automatically reissue commands");
+        check(java.util.Collections.frequency(oppo.events,"DIRECT_NORMAL_REAPPEARED")==1,
+                "cleanup is not a conflict");
+
+        Rig oppoReject=new Rig();oppoReject.discoverPacket="210305027101FF01";oppoReject.discoverStatus=0xA0;
+        fails(oppoReject.session::start,"controller rejection accepted");
+        check(!oppoReject.events.contains("CAPABILITY"),"reject nonzero status");oppoReject.session.close();
+        Rig oppoAmbiguous=new Rig();oppoAmbiguous.discoverPacket="210305027101FF01";oppoAmbiguous.discoverInterleaved=true;
+        fails(oppoAmbiguous.session::start,"interleaved exchange accepted");
+        oppoAmbiguous.discoverInterleaved=false;oppoAmbiguous.session.close();
+        for(String bad:new String[]{"210305027101FE01","210305027102FF01","210305020001FF01","210305027101FF"}) {
+            Rig mismatch=new Rig();mismatch.discoverPacket=bad;
+            fails(mismatch.session::start,"unknown extension accepted: "+bad);
+            check(!mismatch.events.contains("CAPABILITY"),"unknown packet cannot confirm success");mismatch.session.close();
+        }
+
 
         Rig early=new Rig();early.cancelled.set(true);
         fails(early.session::start,"cancelled start accepted");early.session.close();

@@ -144,14 +144,23 @@ public final class QPollWorker {
         try {
             String since=new java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS",java.util.Locale.US).format(new java.util.Date());
             logcat = new ProcessBuilder("/system/bin/logcat", "-v", "threadtime", "-T", since,
-                    "NxpNciX:I", "NxpNciR:I", "*:S").redirectErrorStream(true).start();
+                    "NxpNciX:V", "NxpNciR:V", "NfcService:D", "NativeNfcManager:D", "NfcNci:D", "libnfc_nci:D", "*:S").redirectErrorStream(true).start();
             Thread monitor = new Thread(() -> {
                 try (BufferedReader in = new BufferedReader(new InputStreamReader(logcat.getInputStream()))) {
                     String line;
                     while ((line = in.readLine()) != null) {
+                        boolean tx = line.contains("NxpNciX");
+                        boolean rx = line.contains("NxpNciR");
+                        emit(tx ? "NCI_RAW_TX" : rx ? "NCI_RAW_RX" : "NFC_STACK", line);
+                        if (!tx && !rx) continue;
                         int marker = line.indexOf("> ");
                         if (marker < 0) continue;
                         String packet = line.substring(marker + 2).replaceAll("\\s+", "").toUpperCase(java.util.Locale.ROOT);
+                        if (rx && packet.matches("[0-9A-F]+") && packet.length() >= 6) {
+                            String header=packet.substring(0,4);
+                            String event=header.equals("6103")?"RF_DISCOVER_NTF":header.equals("6105")?"RF_INTF_ACTIVATED_NTF":header.equals("6106")?"RF_DEACTIVATE_NTF":header.equals("6007")?"CORE_GENERIC_ERROR_NTF":header.equals("6008")?"CORE_INTERFACE_ERROR_NTF":null;
+                            if(event!=null)emit(event,packet);
+                        }
                         if(directSession!=null)directSession.observe(line.contains("NxpNciX"),packet);
                         if(!cleaned.get()&&line.contains("NxpNciX")&&NciDiscovery.hasQPoll(packet)){qDiscoverySent=true;emit("CAPABILITY","已发出 0x71 Q-Poll 寻卡，等待控制器确认。");}
                         if(!directDiscovery&&!cleaned.get()&&qDiscoverySent&&line.contains("NxpNciR")&&packet.startsWith("410301")&&packet.length()>=8){

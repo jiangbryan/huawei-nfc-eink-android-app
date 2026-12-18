@@ -13,7 +13,9 @@ final class DirectQPoll {
     private final BooleanSupplier cancelled;
     private final Log log;
     private final long timeoutMs;
-    private String expectedTx;
+    private String expectedTx, observedTx, normalPacket;
+    private boolean qPollAcknowledged, ordinaryReported;
+    private long qPollAckNanos;
     private boolean txSeen, normalTx, normalAccepted;
     private Integer response;
     private volatile String logFailure;
@@ -30,6 +32,13 @@ final class DirectQPoll {
     }
     boolean acceptsTags() { return acceptTags; }
 
+    // PHY110 / ColorOS 17 log replay: the controller transmitted this expanded RF_DISCOVER packet.
+    // Accept only this exact extension, with an observed matching status response.
+    private static boolean matchesExpected(String expected, String actual) {
+        return actual.equals(expected)
+                || ("210303017101".equals(expected) && "210305027101FF01".equals(actual));
+    }
+
     /** Called only by the HAL log reader. Ignore malformed and unrelated packets. */
     synchronized void observe(boolean sent, String packet) {
         packet=packet.replaceAll("\\s+", "").toUpperCase(java.util.Locale.ROOT);
@@ -38,18 +47,36 @@ final class DirectQPoll {
         if (packet.length()!=6+2*length) return;
         if (sent && packet.startsWith("2103")) {
             normalTx=!NciDiscovery.hasQPoll(packet);
+            normalPacket=normalTx?packet:null;
             normalAccepted=false;
         }
         if (!sent && packet.startsWith("4103") && normalTx) {
             normalAccepted=packet.equals("41030100");
             normalTx=false;
+            if (normalAccepted && qPollAcknowledged && !ordinaryReported) {
+                ordinaryReported=true;
+                long elapsedMs=(System.nanoTime()-qPollAckNanos)/1000000L;
+                log.line("DIRECT_NORMAL_REAPPEARED", "Q-Poll 应答后约 "+elapsedMs
+                        +" ms 再次观察到普通寻卡成功应答；TX="+normalPacket
+                        +"；RX="+packet+"；尚不能确定触发者或实际空口状态。");
+            }
         }
         if (expectedTx!=null && response==null) {
-            if (sent && packet.equals(expectedTx)) txSeen=true;
-            else if (sent && txSeen && (packet.startsWith("2103") || packet.startsWith("2106")))
+            if (sent && txSeen && (packet.startsWith("2103") || packet.startsWith("2106")))
                 conflict="等待响应时出现其他寻卡命令，无法确认本次响应归属";
+            else if (sent && matchesExpected(expectedTx,packet)) {
+                txSeen=true;
+                observedTx=packet;
+            }
             else if (!sent && txSeen && packet.startsWith("41"+expectedTx.substring(2,4))) {
-                if (length==1) response=Integer.parseInt(packet.substring(6,8),16);
+                if (length==1) {
+                    response=Integer.parseInt(packet.substring(6,8),16);
+                    if (response==0 && conflict==null && "210303017101".equals(expectedTx)) {
+                        qPollAcknowledged=true;
+                        qPollAckNanos=System.nanoTime();
+                        ordinaryReported=false;
+                    }
+                }
                 else conflict="控制器响应长度异常";
             }
         }
@@ -77,7 +104,7 @@ final class DirectQPoll {
         synchronized (this) {
             // Losing diagnostics must not prevent a best-effort RF_DEACTIVATE on exit.
             if (!restoring) check(false);
-            expectedTx=packet.toString(); txSeen=false; response=null; conflict=null;
+            expectedTx=packet.toString(); observedTx=null; txSeen=false; response=null; conflict=null;
         }
         try {
             int hostStatus=transport.send(1,oid,payload);
@@ -94,7 +121,7 @@ final class DirectQPoll {
                 if (response!=0) throw new IOException("命令 "+packet+" 被拒绝，控制器状态="
                         +String.format(java.util.Locale.ROOT,"%02X",response));
             }
-            log.line("DIRECT_ACK", packet+" → 控制器 STATUS_OK");
+            log.line("DIRECT_ACK", "请求="+packet+"；实发="+observedTx+" → 控制器 STATUS_OK");
         } finally {
             synchronized (this) { expectedTx=null; }
         }
@@ -104,9 +131,11 @@ final class DirectQPoll {
         check(false);
         beginNormal();
         readerTouched=true;
+        log.line("DIRECT_READER_REQUEST", "开启 ReaderMode flags=0x81");
         reader.set(0x81);
         // Wait for the framework's own discovery to settle before overriding it.
         awaitNormal(false);
+        log.line("DIRECT_READER_READY", "已见普通寻卡成功应答；不代表系统状态机已经静止");
         rawTouched=true;
         command(6,new byte[]{0},false); // 21 06 01 00: RF_DEACTIVATE to idle.
         check(false);
@@ -116,6 +145,7 @@ final class DirectQPoll {
     }
     void close() throws Exception {
         acceptTags=false;
+        synchronized (this) { qPollAcknowledged=false; ordinaryReported=false; }
         Exception failure=null;
         if (rawTouched) {
             try {
@@ -127,6 +157,7 @@ final class DirectQPoll {
         if (readerTouched) {
             try {
                 beginNormal();
+                log.line("DIRECT_READER_REQUEST", "释放 ReaderMode flags=0");
                 reader.set(0);
                 awaitNormal(true);
                 readerTouched=false;

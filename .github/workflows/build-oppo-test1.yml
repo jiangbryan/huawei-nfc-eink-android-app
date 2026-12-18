@@ -1,9 +1,9 @@
-name: Build OPPO Q-Poll Test2 APK
+name: Build OPPO Q-Poll Test3 APK
 
 on:
   push:
     branches:
-      - oppo-test2
+      - oppo-test3
   workflow_dispatch:
 
 permissions:
@@ -54,17 +54,17 @@ jobs:
       - name: Verify APK signature and checksums
         shell: bash
         run: |
-          APK="dist/QPollLab-2.17.0-oppo-test2.apk"
+          APK="dist/QPollLab-2.17.0-oppo-test3.apk"
           test -s "$APK"
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose "$APK"
-          (cd dist && sha256sum -c QPollLab-2.17.0-oppo-test2.apk.sha256)
+          (cd dist && sha256sum -c QPollLab-2.17.0-oppo-test3.apk.sha256)
 
       - name: Upload test APK as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: QPollLab-2.17.0-OPPO-Test2-APK
+          name: QPollLab-2.17.0-OPPO-Test3-APK
           path: |
-            dist/QPollLab-2.17.0-oppo-test2.apk
-            dist/QPollLab-2.17.0-oppo-test2.apk.sha256
+            dist/QPollLab-2.17.0-oppo-test3.apk
+            dist/QPollLab-2.17.0-oppo-test3.apk.sha256
           if-no-files-found: error
           retention-days: 30

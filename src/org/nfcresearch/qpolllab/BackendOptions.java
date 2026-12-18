@@ -30,7 +30,7 @@ public final class BackendOptions {
     public static String discoveryDescription(int position){
         switch(position){
             case 0:return "原组合失效后需手动重新选择，不会自动更换后端或继续发送。";
-            case 1:return "调用系统厂商 QTag 接口开启 Q-Poll。依赖 ROM 与控制器支持；接口返回成功不代表已寻到标签或完成刷新。";
+            case 1:return "Test3 调用 NXP QTag 追加模式 0x02，保留 NFC-A 并加入 Q-Poll。需核对实际寻卡命令是否含两种技术；接口返回成功不代表已寻到标签或完成刷新。";
             case 2:return "由 Root 准备 NXP HAL 注入，改写寻卡命令与激活通知，再使用系统 ReaderMode。还需匹配实际 HAL / 符号；Root 直连组合尚未完成真机验证。";
             case 3:return "实验方式：通过系统 sendVendorNciMessage 提交 Q-Poll 命令，仍由 ReaderMode 接收标签。需要系统允许相关命令、可读收发日志及控制器应答；不绕开系统 NFC 栈。";
             default:throw new IllegalArgumentException("无效的寻卡选项");
